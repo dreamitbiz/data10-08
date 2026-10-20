@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>프레임 제작 생산성 개선 — 1단계</title>
+  <meta name="description" content="일일 실적으로 목표 대수 대비 달성률을 관리하고, 현장 측정으로 공정별 작업시간·손실을 재어 병목공정·인원 배분·개선 전후 단가 절감을 분석하며 표준작업서 초안을 만드는 브라우저 도구(1단계)">
+  <meta name="robots" content="noindex">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">본문으로 건너뛰기</a>
+  <!-- 틀: 왼쪽 메뉴 + 위 머리 (data09-17 디자인) -->
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="메뉴">
+      <a class="side-brand" href="#/home">
+        <span class="brand-mark ai-dot" aria-hidden="true">FR</span>
+        <span class="brand-text">프레임 제작<br>생산성 개선</span>
+      </a>
+      <nav class="side-nav" id="nav" aria-label="주 메뉴"></nav>
+      <div class="side-bottom">
+        <nav aria-label="설정 메뉴" id="navBottom"></nav>
+        <a class="side-ai" href="#/report"><span class="ai-dot" aria-hidden="true">AI</span><span>계산한 사실로<br>AI 가 개선안 정리를 돕습니다.</span></a>
+      </div>
+    </aside>
+    <div class="side-backdrop" id="sideBackdrop" hidden></div>
+
+    <div class="content">
+      <header class="topbar">
+        <button type="button" class="menu-btn" id="menuBtn" aria-controls="sidebar" aria-expanded="false" aria-label="메뉴 열기">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <a class="top-title" href="#/home">
+          <span class="top-name">프레임 제작 생산성 개선</span>
+          <span class="top-sub" id="dataChip">달성률 · 병목공정 · 손실시간 · 인원 배분 · 표준작업서</span>
+        </a>
+        <div class="top-user">
+          <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="#e6ebf2"/><circle cx="20" cy="15.5" r="6.5" fill="#1b2a44"/><path d="M8 32c2-6 7-9 12-9s10 3 12 9" fill="#1b2a44"/></svg>
+          <span class="user-text"><span class="role">제작팀 <span class="bar-sep" aria-hidden="true">|</span> 프레임 제작</span><span id="nowText" class="now"></span></span>
+        </div>
+      </header>
+
+      <div id="sampleBanner" class="sample-banner" hidden></div>
+      <div id="storeBanner" class="store-banner" hidden></div>
+
+      <main id="main" class="inner main" tabindex="-1"></main>
+
+      <footer class="site-footer">
+        <div class="inner">1단계 · 파일과 데이터는 서버로 보내지 않고 이 브라우저 안에서만 읽고 저장합니다 · AI 자동 보내기는 설정한 경우에만</div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="printSheet" aria-hidden="true"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- 로컬 파일(file://)로 열어도 돌도록 module 이 아닌 일반 스크립트로 불러옵니다 -->
+  <script src="vendor/xlsx.full.min.js"></script>
+  <script src="js/logic.js"></script>
+  <script src="js/sample-data.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/ai-endpoint.js"></script>
+  <script src="js/ai-panel.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
