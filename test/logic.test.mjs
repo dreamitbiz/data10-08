@@ -375,6 +375,102 @@ test('restoreDb — 깨진 값 걸러내기·기본값', () => {
   assert.equal(db.maskWorkers, false); assert.equal(db.running.process, '용접'); assert.equal(db.compare.beforeFrom, '2026-09-01');
   const e = L.restoreDb(null); assert.equal(e.daily.length, 0); assert.equal(e.maskWorkers, true); assert.equal(e.includeCost, false);
 });
+console.log('현장 측정 → 일일 실적 반영 · 공정 진행 (2026-11-10 요청)');
+const PR3 = [{ name: '절단', seq: 1, workers: 1, capa: 4 }, { name: '용접', seq: 2, workers: 2 }, { name: '검사', seq: 3, workers: 1, capa: 3 }];
+const hh = (n) => String(n).padStart(2, '0');
+const seg = (date, process, unit, kind, start, end, done, worker = '갑') => ({ date, worker, process, unit, kind, start, end, ...(done === undefined ? {} : { done }) });
+test('completions — 「다음 대」로 끝난 대만 셈(진행 중 제외) · 표시 없는 옛 기록은 작업 대를 셈', () => {
+  const ms = L.mergeMeasures([], [
+    seg('2026-11-10', '검사', '1', '작업', '08:00', '08:30', false), seg('2026-11-10', '검사', '1', '대기', '08:30', '08:35', true),   // 1번 대: 대기 구간에서 다음 대 → 완료
+    seg('2026-11-10', '검사', '2', '작업', '08:35', '09:00', false),                                                                 // 2번 대: 아직 하는 중
+    seg('2026-11-10', '절단', '1', '작업', '08:00', '08:20'), seg('2026-11-10', '절단', '2', '작업', '08:20', '08:40'),             // 표시 없음 → 2대
+    seg('2026-11-10', '절단', '', '대기', '08:40', '08:45')                                                                          // 대 번호 없는 손실은 대가 아님
+  ]).records;
+  const c = L.completions(ms);
+  const by = Object.fromEntries(c.map((x) => [x.process, x]));
+  assert.equal(by['검사'].done, 1); assert.equal(by['검사'].open, 1); assert.equal(by['절단'].done, 2);
+});
+test('syncMeasuredActual — 일일 실적이 없으면 새로 · 비었으면 채움 · 측정 반영 값은 따라 바뀜', () => {
+  const settings = L.cleanSettings({ target: 5 });
+  let ms = L.mergeMeasures([], [seg('2026-11-10', '검사', '1', '작업', '08:00', '08:30', true), seg('2026-11-11', '검사', '1', '작업', '08:00', '08:30', true)]).records;
+  const daily = L.mergeDaily([], [{ date: '2026-11-11', target: 4, actual: null, workers: 3 }]).records;
+  let r = L.syncMeasuredActual(daily, ms, PR3, settings);
+  assert.deepEqual(r.stat, { added: 1, updated: 1 }); assert.equal(r.conflicts.length, 0);
+  assert.deepEqual(r.records.map((x) => [x.date, x.target, x.actual, x.actualSrc]), [['2026-11-10', 5, 1, 'measure'], ['2026-11-11', 4, 1, 'measure']]);
+  assert.equal(r.records[1].workers, 3, '손으로 넣은 인원은 그대로');
+  ms = L.mergeMeasures(ms, [seg('2026-11-10', '검사', '2', '작업', '08:30', '09:00', true)]).records;   // 같은 날 한 대 더 끝남
+  r = L.syncMeasuredActual(r.records, ms, PR3, settings);
+  assert.equal(r.records[0].actual, 2); assert.deepEqual(r.stat, { added: 0, updated: 1 });
+  r = L.syncMeasuredActual(r.records, ms, PR3, settings);
+  assert.deepEqual(r.stat, { added: 0, updated: 0 }, '다시 돌려도 바뀌지 않음');
+  const back = L.restoreDb(JSON.parse(JSON.stringify({ daily: r.records })));
+  assert.equal(back.daily[0].actualSrc, 'measure', '저장 · 복원 후에도 출처 유지');
+});
+test('syncMeasuredActual — 측정이 없거나 라인 끝 공정 측정이 없으면 일일 실적을 건드리지 않음', () => {
+  const daily = L.mergeDaily([], [{ date: '2026-11-10', target: 4, actual: 3 }]).records;
+  let r = L.syncMeasuredActual(daily, [], PR3, {});
+  assert.deepEqual(r.stat, { added: 0, updated: 0 }); assert.equal(r.conflicts.length, 0); assert.equal(r.records[0].actual, 3);
+  const onlyCut = L.mergeMeasures([], [seg('2026-11-12', '절단', '1', '작업', '08:00', '08:20', true)]).records;   // 라인 끝(검사) 측정 없음
+  r = L.syncMeasuredActual(daily, onlyCut, PR3, {});
+  assert.equal(r.records.length, 1); assert.equal(L.measuredActuals(onlyCut, PR3)[0].lineDone, null);
+});
+test('syncMeasuredActual — 손 입력과 다르면 덮어쓰지 않고 차이를 알림 → 고르기', () => {
+  const ms = L.mergeMeasures([], [1, 2, 3].map((u) => seg('2026-11-10', '검사', String(u), '작업', hh(7 + u) + ':00', hh(7 + u) + ':30', true))).records;
+  const daily = L.mergeDaily([], [{ date: '2026-11-10', target: 4, actual: 4 }]).records;
+  let r = L.syncMeasuredActual(daily, ms, PR3, {});
+  assert.equal(r.records[0].actual, 4, '손 입력 유지'); assert.equal(r.records[0].actualSrc, undefined);
+  assert.deepEqual(r.conflicts, [{ date: '2026-11-10', manual: 4, measured: 3, line: '검사' }]);
+  const kept = L.resolveMeasured(r.records, '2026-11-10', 'manual', 3);
+  assert.equal(kept[0].actual, 4); assert.equal(L.syncMeasuredActual(kept, ms, PR3, {}).conflicts.length, 0, '「입력값 유지」를 고른 측정값은 다시 묻지 않음');
+  const ms4 = L.mergeMeasures(ms, [seg('2026-11-10', '검사', '9', '작업', '12:00', '12:30', true)]).records;
+  assert.equal(L.syncMeasuredActual(kept, ms4, PR3, {}).conflicts.length, 0, '측정이 4대가 되어 손 입력과 같아지면 충돌 없음');
+  const used = L.resolveMeasured(r.records, '2026-11-10', 'measure', 3);
+  assert.equal(used[0].actual, 3); assert.equal(used[0].actualSrc, 'measure');
+});
+test('processProgress — CAPA(기본 4) 대비 완료 · 사이클타임 > 택트 → 지연 공정', () => {
+  const db = L.emptyDb();
+  db.processes = L.sortProcesses(PR3);
+  db.daily = L.mergeDaily([], [{ date: '2026-11-10', target: 4, actual: null, availHr: 4 }]).records;      // 택트 = 240 ÷ 4 = 60분
+  db.measures = L.mergeMeasures([], [
+    ...[1, 2, 3, 4].map((u) => seg('2026-11-10', '절단', String(u), '작업', hh(7 + u) + ':00', hh(7 + u) + ':20', true)),
+    ...[1, 2].map((u) => seg('2026-11-10', '용접', String(u), '작업', hh(7 + u) + ':00', hh(7 + u) + ':50', true)),   // 2명 중 1명만 기록 → 사이클 50분, 완료 2 < 4
+    ...[1, 2, 3].map((u) => seg('2026-11-10', '검사', String(u), '작업', '1' + u + ':00', '1' + u + ':59', true))       // 사이클 59분, 완료 3 = CAPA 3
+  ]).records;
+  const pg = L.processProgress(db, '2026-11-10');
+  near(pg.takt, 60);
+  const by = Object.fromEntries(pg.rows.map((r) => [r.name, r]));
+  assert.equal(by['용접'].capa, 4, 'capa 가 없는 공정은 기본 4');
+  assert.equal(by['절단'].delayed, false); assert.equal(by['용접'].short, true); assert.equal(by['검사'].delayed, false);
+  assert.equal(pg.lineDone, 3); assert.deepEqual(pg.delayed.map((r) => r.name), ['용접']);
+  db.daily[0].availHr = 3.5;                                                                                  // 택트 52.5분 → 검사 59분은 시간 지연
+  const pg2 = L.processProgress(db, '2026-11-10');
+  assert.deepEqual(pg2.delayed.map((r) => r.name + (r.slow ? ':시간' : '') + (r.short ? ':수량' : '')), ['용접:수량', '검사:시간']);
+  const mx = L.progressMatrix(db, 14); assert.equal(mx.days.length, 1); assert.deepEqual(mx.names, ['절단', '용접', '검사']);
+});
+test('옛 자료 — capa · actualSrc · done 이 없어도 읽힘(기본값)', () => {
+  const db = L.restoreDb({ daily: [{ date: '2026-09-08', target: 10, actual: 8 }], processes: [{ name: '용접', workers: 2 }], measures: [{ date: '2026-09-08', process: '용접', unit: '1', kind: '작업', start: '08:00', end: '08:50' }] });
+  assert.equal(db.processes[0].capa, 4); assert.equal(db.daily[0].actualSrc, undefined); assert.equal(db.measures[0].done, undefined);
+  assert.equal(L.completions(db.measures)[0].done, 1, '표시 없는 옛 기록은 작업한 대를 셈');
+  assert.equal(L.cleanProcess({ name: 'x', capa: '0' }).capa, 4); assert.equal(L.cleanProcess({ name: 'x', capa: '6' }).capa, 6);
+});
+test('측정 엑셀 「대 완료」 칸 · 스톱워치 다음 대 / 이 대 완료', () => {
+  const p = L.parseMeasure([['측정일', '공정', '대 번호', '구분', '시작', '종료', '대 완료'], ['2026-11-10', '검사', '1', '작업', '08:00', '08:30', '○'], ['', '검사', '2', '작업', '08:30', '09:00', '']]);
+  assert.equal(p.det.map.done, 6); assert.equal(p.records[0].done, true); assert.equal(p.records[1].done, undefined);
+  const t0 = new Date(2026, 10, 10, 8, 0, 0).getTime();
+  let r = L.swSwitch(null, '작업', t0, { process: '검사', unit: '1' });
+  r = L.swSwitch(r.state, '대기', t0 + 60000); assert.equal(r.closed.done, false, '구간만 바꾸면 미완료');
+  r = L.swNextUnit(r.state, t0 + 120000); assert.equal(r.closed.done, true); assert.equal(r.closed.unit, '1');
+  const s = L.swStop(r.state, t0 + 180000, { done: true }); assert.equal(s.closed.done, true); assert.equal(s.closed.unit, '2');
+  assert.equal(L.swStop(r.state, t0 + 180000).closed.done, false);
+});
+test('가상 샘플 — 측정일마다 라인 완성 4대 · 손 입력(7~10대)과 달라 덮어쓰지 않음 · 개선 전 본용접 지연', () => {
+  const db = sampleDb();
+  const r = L.syncMeasuredActual(db.daily, db.measures, db.processes, db.settings);
+  assert.deepEqual(r.stat, { added: 0, updated: 0 }); assert.equal(r.conflicts.length, 5);
+  assert.ok(r.conflicts.every((c) => c.measured === 4 && c.manual >= 7));
+  assert.deepEqual(L.processProgress(db, '2026-09-08').delayed.map((x) => x.name), ['본용접']);
+  assert.deepEqual(L.processProgress(db, '2026-10-13').delayed.map((x) => x.name), []);
+});
 test('AI 연결 — 키가 없으면 인증 머리글 없음, 저장 칸 이름', () => {
   assert.equal(E.STORE_KEY, 'data10-08.ai');
   const req = E.buildChatRequest({ baseUrl: 'https://llm.example.com/v1/', model: 'm' }, E.promptMessages('안녕'));

@@ -12,13 +12,14 @@ function check(ok, msg) { console.log((ok ? '  ok  ' : '  FAIL ') + msg); if (!o
 
 (async () => {
   const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
-  for (const width of [1280, 390]) {
+  for (const width of [1280, 390, 360]) {
     console.log('— 폭 ' + width + 'px');
     const ctx = await browser.newContext({ viewport: { width, height: 900 }, acceptDownloads: true });
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    // fresh-guard(index.html)는 file:// 에서 fetch 를 못 해 오류를 남깁니다 — 서버에서 열면 생기지 않으므로 뺍니다
+    page.on('console', (m) => { if (m.type() === 'error' && !/URL scheme "file" is not supported/.test(m.text())) errors.push(m.text()); });
     page.on('dialog', (d) => d.accept());
     await page.goto(url + '#/settings');
     await page.getByRole('button', { name: '가상 샘플 불러오기' }).click();
@@ -75,7 +76,7 @@ function check(ok, msg) { console.log((ok ? '  ok  ' : '  FAIL ') + msg); if (!o
     await page.reload(); // 새로 고쳐도 측정 중인 구간이 이어지는지
     await page.waitForTimeout(200);
     check((await page.locator('.sw-kind').innerText()).includes('대기 중'), '스톱워치 — 새로 고쳐도 측정 이어짐');
-    await page.getByRole('button', { name: '멈춤(기록 끝)' }).click();
+    await page.getByRole('button', { name: '멈춤(미완료)' }).click();
     const after = await page.evaluate(() => JSON.parse(localStorage.getItem('data10-08.db')).measures.length);
     check(after === before + 2, '스톱워치 — 구간 2개 기록 (' + before + ' → ' + after + ')');
     // 엑셀 가져오기 — 같은 파일을 다시 넣어도 두 번 세지 않음
@@ -85,6 +86,29 @@ function check(ok, msg) { console.log((ok ? '  ok  ' : '  FAIL ') + msg); if (!o
     await page.getByRole('button', { name: /확인한 1개 파일 반영/ }).click();
     const days = await page.evaluate(() => JSON.parse(localStorage.getItem('data10-08.db')).daily.length);
     check(days === 32, '일일 실적 엑셀 다시 가져오기 — 32일 그대로 (' + days + ')');
+    // 현장 측정 → 일일 실적 · 공정 진행 (2026-11-10 요청)
+    await page.goto(url + '#/home');
+    check(/공정 진행 · 지연 공정/.test(await page.locator('.main').innerText()), '대시보드 — 공정 진행 · 지연 공정 카드');
+    await page.goto(url + '#/process');
+    check(await page.getByText('하루 CAPA(대/일)').first().isVisible(), '공정 설정 — 하루 CAPA 칸');
+    await page.goto(url + '#/measure');
+    const mtext = await page.locator('.main').innerText();
+    check(/공정별 진행 현황/.test(mtext) && /날짜별 공정 진행/.test(mtext), '현장 측정 — 공정별 진행 현황 · 날짜별 표');
+    await page.goto(url + '#/daily');
+    const conflicts = await page.getByRole('button', { name: '측정값 쓰기' }).count();
+    check(conflicts === 5, '일일 실적 — 샘플 측정일 5일은 손 입력과 달라 고르기로 남음 (' + conflicts + ')');
+    await page.getByRole('button', { name: '입력값 유지' }).first().click();
+    await page.getByRole('button', { name: '측정값 쓰기' }).first().click();
+    const picked = await page.evaluate(() => JSON.parse(localStorage.getItem('data10-08.db')).daily.filter((r) => r.actualSrc === 'measure' || r.measureAck != null).length);
+    check(picked === 2 && (await page.getByRole('button', { name: '측정값 쓰기' }).count()) === 3, '일일 실적 — 측정값 쓰기 · 입력값 유지 (' + picked + ')');
+    await page.goto(url + '#/measure');
+    const procSel = page.locator('.main select').first(); // 스톱워치 카드의 공정 고르기
+    await procSel.selectOption(await procSel.locator('option').last().getAttribute('value')); // 라인 끝 공정
+    await page.getByRole('button', { name: '작업 시작' }).click(); await page.waitForTimeout(1200);
+    await page.getByRole('button', { name: '다음 대' }).click(); await page.waitForTimeout(1200);
+    await page.getByRole('button', { name: '완료하고 멈춤' }).click();
+    const td = await page.evaluate(() => { const d = JSON.parse(localStorage.getItem('data10-08.db')); const t = new Date(); const iso = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); return d.daily.filter((r) => r.date === iso)[0] || null; });
+    check(td && td.actual === 2 && td.actualSrc === 'measure', '스톱워치 — 마지막 공정 2대 완료가 오늘 일일 실적에 자동 기록 (' + JSON.stringify(td) + ')');
     // 좁은 화면: 메뉴 단추로 왼쪽 메뉴 열기
     for (const id of ['home', 'measure', 'analysis', 'sop']) { await page.goto(url + '#/' + id); await page.waitForTimeout(150); await page.screenshot({ path: path.join(process.env.SHOTS || require('os').tmpdir(), 'data10-08_' + width + '_' + id + '.png'), fullPage: false }); }
     if (width < 1024) {

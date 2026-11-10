@@ -5,7 +5,7 @@
   var L = window.FrameLogic, S = window.FrameStore, C = window.FrameCharts, AIP = window.AIPanel;
   /* 판 맞추기 — 브라우저가 옛 logic.js 와 새 app.js 를 섞어 쓰면(Pages 캐시) 버튼과 결과가 어긋날 수 있어, 섞였으면 계산하지 않고 새로고침을 안내합니다.
      판은 scripts/bump-version.mjs 로 index.html(?v=) · logic.js 와 함께 올립니다. */
-  var APP_VERSION = '2026-10-27.1';
+  var APP_VERSION = '2026-11-10.1';
   if (!L || L.VERSION !== APP_VERSION) {
     var m0 = document.getElementById('main') || document.body;
     m0.innerHTML = '<section class="card" id="versionMismatch"><h1>새 판이 나왔습니다 — 새로고침(Ctrl+F5)해 주세요</h1><p class="alert warn">이 브라우저가 옛 파일과 새 파일을 섞어 불러왔습니다(js/logic.js ' +
@@ -56,6 +56,16 @@
     b.hidden = ok;
     b.textContent = ok ? '' : '이 브라우저에 저장되지 않습니다(저장소가 막혔거나 가득 참). 창을 닫기 전에 설정 화면에서 JSON 백업을 받아 두세요.';
     return ok;
+  }
+  /* 현장 측정 → 일일 실적 — 측정 기록이 바뀔 때마다 부릅니다. 손으로 넣은 실제 대수는 덮어쓰지 않습니다(일일 실적 화면에서 고름) */
+  function syncFromMeasures() {
+    var r = L.syncMeasuredActual(db.daily, db.measures, db.processes, db.settings);
+    db.daily = r.records;
+    return r;
+  }
+  function syncNote(r) {
+    var a = r.stat.added + r.stat.updated;
+    return (a ? ' 일일 실적 ' + a + '일에 측정 완성 대수를 반영했습니다.' : '') + (r.conflicts.length ? ' 손 입력과 다른 날 ' + r.conflicts.length + '일 — 일일 실적에서 골라 주세요.' : '');
   }
   function download(name, blob) {
     var a = h('a', { href: URL.createObjectURL(blob), download: name });
@@ -211,9 +221,10 @@
     }
     if (!items.every(function (it) { return it.sample; })) db.sample = false;
     ui.pending[kind] = ui.pending[kind].filter(function (p) { return items.indexOf(p) < 0; });
+    var sy = kind === 'measure' ? syncFromMeasures() : null;
     save();
     if (!quiet) {
-      toast(ok + '개 파일 반영 — 새 행 ' + stat.added + ' · 바뀐 행 ' + stat.updated + (newProcs.length ? ' · 공정 설정에 새 공정 ' + newProcs.length + '개 추가(표준시간·인원을 채워 주세요)' : ''));
+      toast(ok + '개 파일 반영 — 새 행 ' + stat.added + ' · 바뀐 행 ' + stat.updated + (newProcs.length ? ' · 공정 설정에 새 공정 ' + newProcs.length + '개 추가(표준시간·인원·CAPA 를 채워 주세요)' : '') + (sy ? syncNote(sy) : ''));
       render();
     }
   }
@@ -317,6 +328,10 @@
       tile('전체 기간 달성률', pct(tot.rate), goalPct() + ' 이상 ' + tot.okDays + '/' + tot.ratedDays + '일', tot.rate != null ? (tot.rate >= goal() ? 'ok' : 'bad') : ''),
       tile('병목공정', la.bottleneck ? shortName(la.bottleneck.name) : '-', la.bottleneck ? '사이클타임 ' + m1(la.maxCt) + '분 · 택트 ' + m1(la.taktMin) + '분 (측정 ' + (mfrom ? mfrom.slice(5) + '~' + mto.slice(5) : '-') + ')' : '측정 기록이 필요합니다', la.bottleneck && la.bottleneck.over ? 'bad' : ''),
       tile('가장 큰 손실', top && top.sec ? top.type : '-', top && top.sec ? '손실의 ' + pct(top.share) + ' · ' + L.fmtN(top.min) + '분' : '측정 기록이 필요합니다')));
+    if (mto) {
+      var pday = mdays.indexOf(today()) >= 0 ? today() : mto;
+      out.push(progressCard(pday, { title: (pday === today() ? '오늘' : '최근 측정일') + ' 공정 진행 · 지연 공정', compact: true }));
+    }
     if (weeks.length) out.push(h('section', { class: 'card' }, h('h2', null, '주별 달성률'),
       C.figure('주별 달성률 (' + goalPct() + ' 선)', { type: 'bar', labels: weeks.map(function (w) { return w.key.slice(5).replace('-', '/'); }), unit: '%', minMax: 1, refLines: [{ value: goal(), label: goalPct() }],
         series: [{ name: '달성률', values: weeks.map(function (w) { return w.rate; }), color: 'var(--series-3)', colors: weeks.map(function (w) { return w.rate != null && w.rate < goal() ? 'var(--series-bad)' : 'var(--series-3)'; }) }] }),
@@ -327,8 +342,8 @@
   function stepsCard() {
     var steps = [
       ['#/daily', '일일 실적', '날짜·목표·실제 대수·인원·가용시간을 입력하거나 엑셀로 가져옵니다.'],
-      ['#/process', '공정 설정', '공정 순서·표준시간·담당 인원을 적습니다(표준작업서의 바탕).'],
-      ['#/measure', '현장 측정', '2~3일 동안 작업자별·공정별 시작·종료와 손실(자재 준비·이동·대기·재작업·기타)을 잽니다. 휴대폰 스톱워치 또는 종이 측정표.'],
+      ['#/process', '공정 설정', '공정 순서·표준시간·담당 인원·하루 CAPA 를 적습니다(표준작업서·진행 현황의 바탕).'],
+      ['#/measure', '현장 측정', '작업자별·공정별 시작·종료와 손실(자재 준비·이동·대기·재작업·기타)을 잽니다. 「다음 대」로 끝낸 대수가 공정별 진행 현황과 일일 실적에 자동으로 들어갑니다.'],
       ['#/analysis', '병목 분석 · 손실 분석', '사이클타임과 택트타임을 비교해 병목공정을 찾고, 손실을 큰 순으로 봅니다.'],
       ['#/sim', '인원 배분', '공정별 인원을 바꿔 보며 같은 인원으로 낼 수 있는 대수를 계산합니다.'],
       ['#/compare', '개선 전·후', '두 기간의 실적·손실·대당 공수와 제작 단가 절감을 비교합니다.'],
@@ -336,6 +351,36 @@
     ];
     return h('section', { class: 'card' }, h('h2', null, '진행 순서'),
       h('ol', { class: 'steps' }, steps.map(function (s) { return h('li', null, h('a', { href: s[0] }, s[1]), ' — ', s[2]); })));
+  }
+
+  /* ── 공정별 진행 현황 (현장 측정 → 완료 대수 vs CAPA, 사이클타임 vs 택트) ── */
+  function progressCard(date, opts) {
+    opts = opts || {};
+    var pg = L.processProgress(db, date);
+    var rows = pg.rows.map(function (r) {
+      var st = !r.measured ? h('span', { class: 'badge muted' }, '측정 없음') : r.delayed ? h('span', { class: 'badge over' }, '지연' + (r.short && r.slow ? ' · 수량 · 시간' : r.short ? ' · 수량' : ' · 시간')) : h('span', { class: 'badge ok' }, '정상');
+      return { cls: r.delayed ? 'below' : null, tdCls: { 1: r.measured ? (r.short ? 'bad' : 'ok') : '', 2: r.slow ? 'bad' : '' },
+        cells: [shortName(r.name) + (r.isLine ? ' (라인 끝)' : ''), r.measured ? r.done + ' / ' + r.capa + '대' + (r.open ? ' (+' + r.open + ' 하는 중)' : '') : '- / ' + r.capa + '대',
+          r.ct == null ? '-' : m1(r.ct) + '분', st] };
+    });
+    var dl = pg.delayed;
+    return h('section', { class: 'card' }, h('h2', null, (opts.title || '공정별 진행 현황') + ' — ' + L.dayLabel(date)),
+      h('p', { class: dl.length ? 'alert warn' : 'alert info' }, dl.length ? '지연 공정: ' + dl.map(function (r) { return shortName(r.name); }).join(', ') + ' — 완료 수가 CAPA 보다 적거나 사이클타임이 택트타임(' + m1(pg.takt) + '분)보다 깁니다.'
+        : '지연 공정이 없습니다' + (pg.takt != null ? ' (택트타임 ' + m1(pg.takt) + '분)' : '') + '.'),
+      table(['공정', '완료 / CAPA', '사이클타임', '판정'], rows, { num: [0, 1, 1, 0] }),
+      h('p', { class: 'note' }, '라인 완성 대수(마지막 공정 완료 수) ' + (pg.lineDone == null ? '- (마지막 공정 측정 없음)' : pg.lineDone + '대') + ' — 그날 일일 실적의 실제 대수로 들어갑니다(손으로 넣은 값과 다르면 일일 실적 화면에서 고릅니다). CAPA 는 ', h('a', { href: '#/process' }, '공정 설정'), '에서 바꿉니다.'),
+      opts.compact ? h('p', { class: 'note' }, h('a', { href: '#/measure' }, '날짜별 진행 현황 전체 보기(현장 측정)')) : null);
+  }
+  function progressMatrixCard() {
+    var mx = L.progressMatrix(db, 14);
+    if (!mx.days.length) return null;
+    var rows = mx.days.map(function (pg) {
+      return { tdCls: pg.rows.reduce(function (o, r, i) { if (r.delayed) o[i + 1] = 'bad'; return o; }, {}), cells: [L.dayLabel(pg.date)].concat(pg.rows.map(function (r) { return r.measured ? r.done + '/' + r.capa + (r.slow ? '*' : '') : '-'; }))
+        .concat([pg.lineDone == null ? '-' : pg.lineDone + '대', pg.delayed.length ? pg.delayed.map(function (r) { return shortName(r.name); }).join(', ') : '없음']) };
+    });
+    return h('section', { class: 'card' }, h('h2', null, '날짜별 공정 진행 (완료 / CAPA)'),
+      table(['측정일'].concat(mx.names.map(shortName)).concat(['라인 완성', '지연 공정']), rows, { num: [0].concat(mx.names.map(function () { return 1; })).concat([1, 0]) }),
+      h('p', { class: 'note' }, '빨간 칸 = 지연(완료 < CAPA 또는 사이클타임 > 택트타임), * = 사이클타임이 택트타임보다 김. 최근 측정일 14일까지 보입니다.'));
   }
 
   /* ── 일일 실적 ─────────────────────────── */
@@ -359,7 +404,8 @@
       if (dT.value === '' && dA.value === '') { toast('목표 또는 실제 대수를 넣어 주세요.', true); return; }
       var exists = db.daily.some(function (r) { return r.date === dDate.value; });
       if (exists && dDate.value !== ui.editDate && !confirm(dDate.value + ' 실적이 이미 있습니다. 새 값으로 바꿀까요?')) return;
-      db.daily = L.mergeDaily(db.daily, [{ date: dDate.value, target: dT.value, actual: dA.value, workers: dW.value, availHr: dH.value, note: dN.value }]).records;
+      var keepSrc = cur && cur.actualSrc === 'measure' && dDate.value === cur.date && dA.value !== '' && Number(dA.value) === cur.actual;
+      db.daily = L.mergeDaily(db.daily, [{ date: dDate.value, target: dT.value, actual: dA.value, workers: dW.value, availHr: dH.value, note: dN.value, actualSrc: keepSrc ? 'measure' : '', measureAck: cur && dDate.value === cur.date ? cur.measureAck : null }]).records;
       db.sample = false;
       ui.editDate = '';
       save(); toast(dDate.value + ' 실적을 저장했습니다.'); render();
@@ -371,15 +417,34 @@
       preview,
       h('div', { class: 'btn-row' }, h('button', { type: 'submit', class: 'btn btn-primary' }, '저장'),
         cur ? h('button', { type: 'button', class: 'btn', onclick: function () { ui.editDate = ''; render(); } }, '고치기 취소') : null));
+    var mByDate = {};
+    L.measuredActuals(db.measures, db.processes).forEach(function (m) { if (m.lineDone != null) mByDate[m.date] = m.lineDone; });
+    var sync = L.syncMeasuredActual(db.daily, db.measures, db.processes, db.settings);
+    function measCell(r) {
+      var mv = mByDate[r.date];
+      if (mv == null) return '-';
+      if (r.actualSrc === 'measure') return h('span', { class: 'badge ok', title: '현장 측정에서 자동 반영' }, '측정 반영 ' + mv);
+      if (r.actual === mv) return h('span', { class: 'badge muted' }, '같음 ' + mv);
+      return h('span', { class: 'badge over', title: '손 입력 ' + r.actual + ' · 측정 ' + mv }, '측정 ' + mv + ' (차이 ' + (r.actual - mv > 0 ? '+' : '') + (r.actual - mv) + ')');
+    }
+    var conflictCard = sync.conflicts.length ? h('section', { class: 'card' }, h('h2', null, '측정값과 손 입력이 다른 날 (' + sync.conflicts.length + '일)'),
+      h('p', { class: 'note' }, '현장 측정의 라인 완성 대수(마지막 공정 완료 수)와 손으로 넣은 실제 대수가 다릅니다. 자동으로 덮어쓰지 않았습니다 — 날마다 골라 주세요. 하루 중 일부만 쟀다면 손 입력이 맞습니다.'),
+      table(['일자', '손 입력', '측정(라인 완성)', ''], sync.conflicts.map(function (c) {
+        return [L.dayLabel(c.date) + ' ' + c.date.slice(0, 4), c.manual + '대', c.measured + '대',
+          h('span', { class: 'btn-row' },
+            h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: function () { db.daily = L.resolveMeasured(db.daily, c.date, 'measure', c.measured); db.sample = false; save(); toast(c.date + ' 실제 대수를 측정값 ' + c.measured + '대로 바꿨습니다.'); render(); } }, '측정값 쓰기'),
+            h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { db.daily = L.resolveMeasured(db.daily, c.date, 'manual', c.measured); save(); toast(c.date + ' 손 입력 ' + c.manual + '대를 유지합니다.'); render(); } }, '입력값 유지'))];
+      }), { num: [0, 1, 1, 0] })) : null;
     var rows = db.daily.slice().reverse().map(function (r) {
       var rt = r.target > 0 && r.actual != null ? r.actual / r.target : null;
-      return { cls: rt != null && rt < goal() ? 'below' : null, tdCls: { 4: rt == null ? '' : rt >= goal() ? 'ok' : 'bad' }, cells: [L.dayLabel(r.date) + ' ' + r.date.slice(0, 4), r.target == null ? '-' : r.target, r.actual == null ? '-' : r.actual,
-        r.actual != null && r.target != null ? r.actual - r.target : '-', pct(rt), r.workers == null ? '-' : r.workers, r.availHr == null ? '-' : r.availHr, r.note || '',
+      return { cls: rt != null && rt < goal() ? 'below' : null, tdCls: { 5: rt == null ? '' : rt >= goal() ? 'ok' : 'bad' }, cells: [L.dayLabel(r.date) + ' ' + r.date.slice(0, 4), r.target == null ? '-' : r.target, r.actual == null ? '-' : r.actual,
+        measCell(r), r.actual != null && r.target != null ? r.actual - r.target : '-', pct(rt), r.workers == null ? '-' : r.workers, r.availHr == null ? '-' : r.availHr, r.note || '',
         h('span', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn btn-sm', onclick: function () { ui.editDate = r.date; render(); window.scrollTo(0, 0); } }, '고치기'),
           h('button', { type: 'button', class: 'btn btn-sm btn-danger', onclick: function () { if (confirm(r.date + ' 실적을 지울까요?')) { db.daily = db.daily.filter(function (x) { return x.date !== r.date; }); save(); render(); } } }, '지우기'))] };
     });
     return [
-      pageHead('데이터', '일일 실적', '날짜마다 목표 대수·실제 생산 대수·투입 인원·가용시간을 기록합니다. 같은 날짜를 다시 넣으면 새 값으로 바뀝니다.'),
+      pageHead('데이터', '일일 실적', '날짜마다 목표 대수·실제 생산 대수·투입 인원·가용시간을 기록합니다. 같은 날짜를 다시 넣으면 새 값으로 바뀝니다. 현장 측정을 하면 라인 완성 대수(마지막 공정 완료 수)가 실제 대수에 자동으로 들어갑니다.'),
+      conflictCard,
       form,
       importCard('daily'),
       h('section', { class: 'card' }, h('h2', null, '쌓인 일일 실적 (' + db.daily.length + '일)'),
@@ -388,7 +453,7 @@
           db.daily.length ? h('button', { type: 'button', class: 'btn', onclick: function () {
             writeXlsx('프레임_일일실적_' + today() + '.xlsx', [{ name: '일일 실적', aoa: [L.DAILY_FIELDS.map(function (f) { return f.label; })].concat(db.daily.map(function (r) { return [r.date, r.target, r.actual, r.workers, r.availHr, r.note]; })) }]);
           } }, '엑셀로 내려받기') : null),
-        db.daily.length ? table(['일자', '목표', '실제', '차이', '달성률', '인원', '가용(HR)', '비고', ''], rows, { num: [0, 1, 1, 1, 1, 1, 1, 0, 0] }) : h('p', { class: 'note' }, '아직 없습니다.'))
+        db.daily.length ? table(['일자', '목표', '실제', '측정', '차이', '달성률', '인원', '가용(HR)', '비고', ''], rows, { num: [0, 1, 1, 0, 1, 1, 1, 1, 0, 0] }) : h('p', { class: 'note' }, '아직 없습니다.'))
     ];
   }
 
@@ -456,6 +521,7 @@
           } }, '지우기')),
         h('div', { class: 'form-grid' },
           fld('순서', num('seq')), fld('공정 이름', name), fld('담당 인원(명)', num('workers')),
+          fld('하루 CAPA(대/일)', num('capa'), '이 공정이 하루에 끝낼 수 있는 대수. 현장 측정 완료 수와 비교해 지연을 봅니다(기본 ' + L.DEFAULT_CAPA + ').'),
           fld('표준 공수(인·분/대)', num('stdMin', '0.1'), '한 대에 이 공정에서 드는 사람 시간의 합. 모르면 비워 두고 측정 후 채웁니다.'),
           fld('작업 요점', txt('points', '작업 순서·요령'), null, 'span-all'), fld('품질 주의', txt('quality')), fld('안전 주의', txt('safety'))));
     }
@@ -470,14 +536,15 @@
         if (x.old && x.old !== x.p.name) db.measures.forEach(function (m) { if (L.norm(m.process) === L.norm(x.old)) { m.process = x.p.name; renamed++; } });
       });
       db.processes = L.sortProcesses(cleaned.map(function (x) { return x.p; }));
+      var sy = syncFromMeasures(); // 공정 순서가 바뀌면 라인 끝 공정이 바뀔 수 있음
       save();
-      if (!quiet) { toast('공정 설정을 저장했습니다.' + (renamed ? ' 측정 기록 ' + renamed + '행의 공정 이름도 바꿨습니다.' : '')); render(); }
+      if (!quiet) { toast('공정 설정을 저장했습니다.' + (renamed ? ' 측정 기록 ' + renamed + '행의 공정 이름도 바꿨습니다.' : '') + syncNote(sy)); render(); }
       return true;
     }
     var total = list.reduce(function (s, p) { return s + (p.workers || 0); }, 0);
     var stdLa = L.lineAnalysis(L.processStats([], list), tk, { source: 'standard' });
     return [
-      pageHead('설정', '공정 설정', '프레임 제작 공정의 순서·표준시간·담당 인원을 적습니다. 병목 분석의 「표준」 기준, 인원 배분 시뮬레이터, 표준작업서가 이 값을 씁니다.'),
+      pageHead('설정', '공정 설정', '프레임 제작 공정의 순서·표준시간·담당 인원·하루 CAPA 를 적습니다. 병목 분석의 「표준」 기준, 인원 배분 시뮬레이터, 표준작업서, 공정별 진행 현황이 이 값을 씁니다. 마지막 공정의 완료 수가 일일 실적의 실제 대수로 들어갑니다.'),
       h('div', { class: 'tiles' },
         tile('공정 수', list.length + '개'), tile('담당 인원 합', total + '명', '현재 인원 ' + (db.settings.workers != null ? db.settings.workers + '명(설정)' : '-')),
         tile('택트타임', tk.taktMin == null ? '-' : m1(tk.taktMin) + '분/대', tk.source),
@@ -510,8 +577,8 @@
     var r = L.swNextUnit(Object.assign({}, db.running, { worker: ui.sw.worker, process: ui.sw.process }), Date.now());
     keepClosed(r.closed); db.running = r.state; ui.sw.unit = r.state.unit; save(); render();
   }
-  function pressStop() {
-    var r = L.swStop(db.running, Date.now());
+  function pressStop(done) {
+    var r = L.swStop(db.running, Date.now(), { done: done === true });
     keepClosed(r.closed); db.running = null; save(); render();
   }
   function keepClosed(seg) {
@@ -519,6 +586,8 @@
     db.measures = L.mergeMeasures(db.measures, [seg]).records;
     db.sample = false;
     ui.lastSeg = L.measureKey(seg);
+    var sy = syncFromMeasures();
+    if (seg.done && (sy.stat.added || sy.stat.updated)) toast(seg.process + ' ' + (seg.unit || '') + '번 대 완료 —' + syncNote(sy));
   }
   function stopwatchCard() {
     var procs = L.sortProcesses(db.processes);
@@ -550,15 +619,17 @@
           h('button', { type: 'button', class: 'btn btn-primary wide', 'aria-pressed': run && run.kind === '작업' ? 'true' : 'false', onclick: function () { pressKind('작업'); } }, run && run.kind === '작업' ? '작업 중 (다시 누르면 새 구간)' : '작업 시작'),
           kbtn('자재 준비', 'btn-loss'), kbtn('이동', 'btn-loss'), kbtn('대기', 'btn-wait'), kbtn('재작업', 'btn-loss'), kbtn('기타', 'btn-loss'),
           h('button', { type: 'button', class: 'btn', disabled: !run, onclick: pressNext }, '다음 대'),
-          h('button', { type: 'button', class: 'btn btn-danger half', disabled: !run, onclick: pressStop }, '멈춤(기록 끝)'))),
+          h('button', { type: 'button', class: 'btn', disabled: !run, onclick: function () { pressStop(true); } }, '완료하고 멈춤'),
+          h('button', { type: 'button', class: 'btn btn-danger', disabled: !run, onclick: function () { pressStop(false); } }, '멈춤(미완료)'))),
       h('ul', { class: 'note' },
         h('li', null, '단추를 누를 때마다 앞 구간을 닫고 새 구간을 엽니다. 작업 중에 자재를 찾으러 가면 「자재 준비」, 돌아와 다시 일하면 「작업」을 누릅니다.'),
-        h('li', null, '「다음 대」는 지금 구간을 닫고 대 번호를 하나 올려 작업으로 시작합니다. 화면을 닫거나 새로 고쳐도 측정 중인 구간은 이어집니다.'),
+        h('li', null, '「다음 대」는 지금 대를 완료로 닫고 대 번호를 하나 올려 작업으로 시작합니다. 그날 마지막 대는 「완료하고 멈춤」으로 끝냅니다. 화면을 닫거나 새로 고쳐도 측정 중인 구간은 이어집니다.'),
+        h('li', null, '완료한 대수는 날짜 × 공정별로 세어 아래 「공정별 진행 현황」에 CAPA 와 함께 보이고, 마지막 공정 완료 수는 그날 일일 실적의 실제 대수에 자동으로 들어갑니다(손으로 넣은 값은 덮어쓰지 않음).'),
         h('li', null, '한 휴대폰으로 한 사람을 잽니다. 여러 사람을 같이 잴 때는 사람마다 휴대폰을 쓰거나 종이 측정표를 씁니다.')),
       recent.length ? h('div', null, h('h3', null, '오늘 방금 기록한 구간'), h('ul', { class: 'recent' }, recent.map(function (m) {
         var memo = inp({ value: m.memo, placeholder: '메모(예: 브래킷 찾기)', 'aria-label': '메모' });
         memo.addEventListener('change', function () { m.memo = memo.value.trim(); save(); toast('메모를 저장했습니다.'); });
-        return h('li', null, m.start + '~' + m.end + ' · ' + (m.worker || '-') + ' · ' + m.process + ' · ' + (m.unit || '-') + '번 · ', h('strong', null, m.kind), ' ' + L.fmtDur(m.sec) + ' ', memo);
+        return h('li', null, m.start + '~' + m.end + ' · ' + (m.worker || '-') + ' · ' + m.process + ' · ' + (m.unit || '-') + '번 · ', h('strong', null, m.kind), ' ' + L.fmtDur(m.sec) + (m.done ? ' · 대 완료' : '') + ' ', memo);
       }))) : null);
   }
   function manualCard() {
@@ -607,14 +678,16 @@
     return [
       pageHead('측정', '현장 측정', '작업자별·공정별로 시작·종료 시각과 손실 유형(자재 준비·이동·대기·재작업·기타)을 잽니다. 공정별 시간이 없으면 2~3일 측정부터 시작합니다.'),
       stopwatchCard(),
+      days.length ? progressCard(ui.measDay || days[days.length - 1], { title: '공정별 진행 현황' }) : null,
+      progressMatrixCard(),
       h('section', { class: 'card' }, h('h2', null, '종이 측정표'),
         h('p', { class: 'note' }, '휴대폰을 쓰기 어려운 자리는 종이에 적고, 나중에 「손으로 한 행 넣기」나 엑셀로 옮깁니다. 빈 측정표 엑셀은 가져오기 열 이름과 같습니다.'),
         h('div', { class: 'btn-row' },
           h('button', { type: 'button', class: 'btn btn-primary', onclick: printBlank }, '빈 측정표 인쇄'),
           h('button', { type: 'button', class: 'btn', onclick: function () {
             var head = L.MEASURE_FIELDS.map(function (f) { return f.label.replace(/\(.*\)/, ''); });
-            var aoa = [head]; for (var i = 0; i < 30; i++) aoa.push(['', '', '', '', '', '', '', '']);
-            writeXlsx('프레임_현장측정표_빈양식.xlsx', [{ name: '측정 기록', aoa: aoa }, { name: '작성 방법', aoa: [['칸', '적는 법'], ['측정일', '2026-10-20 처럼. 같은 날이면 첫 행에만 적어도 됩니다'], ['작업자', '이름 또는 작업자A'], ['공정', '공정 설정의 이름과 같게'], ['대 번호', '같은 날 같은 번호 = 같은 프레임'], ['구분', '작업 · 자재 준비 · 이동 · 대기 · 재작업 · 기타'], ['시작·종료', '09:12 또는 09:12:30'], ['메모', '손실 사유 등']] }]);
+            var aoa = [head]; for (var i = 0; i < 30; i++) aoa.push(head.map(function () { return ''; }));
+            writeXlsx('프레임_현장측정표_빈양식.xlsx', [{ name: '측정 기록', aoa: aoa }, { name: '작성 방법', aoa: [['칸', '적는 법'], ['측정일', '2026-10-20 처럼. 같은 날이면 첫 행에만 적어도 됩니다'], ['작업자', '이름 또는 작업자A'], ['공정', '공정 설정의 이름과 같게'], ['대 번호', '같은 날 같은 번호 = 같은 프레임'], ['구분', '작업 · 자재 준비 · 이동 · 대기 · 재작업 · 기타'], ['시작·종료', '09:12 또는 09:12:30'], ['메모', '손실 사유 등'], ['대 완료', '그 대가 이 공정에서 끝난 행에 ○(비워 두면 「작업」 행이 있는 대를 끝난 것으로 셉니다)']] }]);
           } }, '빈 측정표 엑셀 받기'))),
       manualCard(),
       importCard('measure'),
@@ -622,15 +695,15 @@
         h('div', { class: 'filters', style: 'margin-bottom:10px' }, fld('측정일', daySel),
           h('div', { class: 'btn-row' },
             db.measures.length ? h('button', { type: 'button', class: 'btn', onclick: function () {
-              writeXlsx('프레임_현장측정_' + today() + '.xlsx', [{ name: '측정 기록', aoa: [['측정일', '작업자', '공정', '대 번호', '구분', '시작', '종료', '시간(초)', '메모']].concat(db.measures.map(function (m) { return [m.date, m.worker, m.process, m.unit, m.kind, m.start, m.end, m.sec, m.memo]; })) }]);
+              writeXlsx('프레임_현장측정_' + today() + '.xlsx', [{ name: '측정 기록', aoa: [['측정일', '작업자', '공정', '대 번호', '구분', '시작', '종료', '시간(초)', '메모', '대 완료']].concat(db.measures.map(function (m) { return [m.date, m.worker, m.process, m.unit, m.kind, m.start, m.end, m.sec, m.memo, m.done === true ? '○' : m.done === false ? 'x' : '']; })) }]);
             } }, '엑셀로 내려받기') : null,
             ui.measDay ? h('button', { type: 'button', class: 'btn btn-danger', onclick: function () {
               if (!confirm(ui.measDay + ' 측정 기록 ' + list.length + '행을 지울까요?')) return;
-              db.measures = db.measures.filter(function (m) { return m.date !== ui.measDay; }); ui.measDay = ''; save(); render();
+              db.measures = db.measures.filter(function (m) { return m.date !== ui.measDay; }); ui.measDay = ''; syncFromMeasures(); save(); render();
             } }, '이 날 기록 지우기') : null)),
         list.length ? table(['측정일', '작업자', '공정', '대', '구분', '시작', '종료', '시간', '메모', ''], shown.map(function (m) {
-          return { cls: L.measureKey(m) === ui.lastSeg ? 'differs' : null, cells: [m.date.slice(5), m.worker || '-', m.process, m.unit || '-', m.kind === '작업' ? m.kind : h('span', { class: 'badge ' + (m.kind === '대기' ? 'over' : 'bn') }, m.kind), m.start, m.end, L.fmtDur(m.sec), m.memo,
-            h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'aria-label': '이 행 지우기', onclick: function () { var k = L.measureKey(m); db.measures = db.measures.filter(function (x) { return L.measureKey(x) !== k; }); save(); render(); } }, '지우기')] };
+          return { cls: L.measureKey(m) === ui.lastSeg ? 'differs' : null, cells: [m.date.slice(5), m.worker || '-', m.process, m.unit || '-', [m.kind === '작업' ? m.kind : h('span', { class: 'badge ' + (m.kind === '대기' ? 'over' : 'bn') }, m.kind), m.done ? [' ', h('span', { class: 'badge ok' }, '완료')] : null], m.start, m.end, L.fmtDur(m.sec), m.memo,
+            h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'aria-label': '이 행 지우기', onclick: function () { var k = L.measureKey(m); db.measures = db.measures.filter(function (x) { return L.measureKey(x) !== k; }); syncFromMeasures(); save(); render(); } }, '지우기')] };
         }), { num: [0, 0, 0, 0, 0, 1, 1, 1, 0, 0] }) : h('p', { class: 'note' }, '아직 없습니다.'),
         list.length > shown.length ? h('p', { class: 'note' }, '최근 ' + shown.length + '행만 보입니다. 전체는 엑셀로 내려받아 보세요.') : null)
     ];

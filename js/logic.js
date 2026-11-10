@@ -22,12 +22,13 @@
   'use strict';
   /* 판(版) — index.html 의 ?v= · app.js 의 APP_VERSION 과 같아야 합니다(scripts/bump-version.mjs 로 함께 올림).
      브라우저가 옛 logic.js 와 새 app.js 를 섞어 쓰면 app.js 가 이 값을 보고 계산을 멈춥니다. */
-  var VERSION = '2026-10-27.1';
+  var VERSION = '2026-11-10.1';
 
   var SCHEMA_VERSION = 1;
   var GOAL = 0.9; // 달성률 목표 90% (제출 원문)
   var LOSS_TYPES = ['자재 준비', '이동', '대기', '재작업', '기타'];
   var KINDS = ['작업'].concat(LOSS_TYPES);
+  var DEFAULT_CAPA = 4; // 공정별 하루 CAPA(대/일) 기본값 — 공정 설정에서 공정마다 바꿉니다
 
   /* ── 1. 기본 도구 ───────────────────────────────────────────── */
   function norm(s) { return String(s == null ? '' : s).replace(/[\s()（）\[\]·.:_/\\-]/g, '').toLowerCase(); }
@@ -154,7 +155,8 @@
     { id: 'kind', label: '구분(작업·손실 유형)', req: true, aliases: ['구분', '작업구분', '손실유형', '유형', '작업손실', '내용구분'] },
     { id: 'start', label: '시작', req: true, aliases: ['시작', '시작시각', '시작시간', 'start'] },
     { id: 'end', label: '종료', req: true, aliases: ['종료', '종료시각', '종료시간', '끝', 'end'] },
-    { id: 'memo', label: '메모', req: false, aliases: ['메모', '비고', '사유', '내용', '특이사항'] }
+    { id: 'memo', label: '메모', req: false, aliases: ['메모', '비고', '사유', '내용', '특이사항'] },
+    { id: 'done', label: '대 완료', req: false, aliases: ['대완료', '완료', '완료여부', '완성', '완성여부'] }
   ];
   function fieldsOf(kind) { return kind === 'measure' ? MEASURE_FIELDS : DAILY_FIELDS; }
   function colName(i) { var s = ''; i++; while (i > 0) { var r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; }
@@ -253,7 +255,11 @@
   function cleanDaily(r) {
     if (!r || !toISO(r.date)) return null;
     function n(v) { var x = toNum(v); return x == null || x !== x || x < 0 ? null : x; }
-    return { date: toISO(r.date), target: n(r.target), actual: n(r.actual), workers: n(r.workers), availHr: n(r.availHr), note: str(r.note) };
+    var out = { date: toISO(r.date), target: n(r.target), actual: n(r.actual), workers: n(r.workers), availHr: n(r.availHr), note: str(r.note) };
+    // 실제 대수의 출처 — 'measure' = 현장 측정에서 자동 반영, 없으면 손 입력. measureAck = 손 입력을 유지하기로 고른 측정값
+    if (r.actualSrc === 'measure' && out.actual != null) out.actualSrc = 'measure';
+    var ack = n(r.measureAck); if (ack != null) out.measureAck = ack;
+    return out;
   }
   /* 같은 일자는 새 값으로 바꿉니다 */
   function mergeDaily(existing, incoming) {
@@ -340,6 +346,7 @@
     return {
       id: str(p.id) || 'p' + (i + 1), seq: n(p.seq) != null ? n(p.seq) : i + 1, name: str(p.name) || '공정' + (i + 1),
       stdMin: n(p.stdMin), workers: w == null ? 1 : Math.max(0, Math.round(w)),
+      capa: n(p.capa) > 0 ? n(p.capa) : DEFAULT_CAPA,           // 하루 CAPA(대/일) — 옛 자료에 없으면 기본값
       points: str(p.points), quality: str(p.quality), safety: str(p.safety)
     };
   }
@@ -376,7 +383,18 @@
     if (!m) return null;
     var date = toISO(m.date), kind = normKind(m.kind), s = toSec(m.start), e = toSec(m.end);
     if (!date || !kind || s == null || e == null || !str(m.process)) return null;
-    return { date: date, worker: str(m.worker), process: str(m.process), unit: str(m.unit), kind: kind, start: secToHms(s), end: secToHms(e), sec: secDiff(s, e), memo: str(m.memo) };
+    var c = { date: date, worker: str(m.worker), process: str(m.process), unit: str(m.unit), kind: kind, start: secToHms(s), end: secToHms(e), sec: secDiff(s, e), memo: str(m.memo) };
+    var dn = toDone(m.done); if (dn != null) c.done = dn;
+    return c;
+  }
+  /* 「대 완료」 표시 — true(이 구간으로 그 대가 끝남) · false(아직 안 끝남, 스톱워치 기록) · null(표시 없음 — 옛 기록·종이 측정표) */
+  function toDone(v) {
+    if (v === true || v === false) return v;
+    var s = norm(v);
+    if (!s) return null;
+    if (['o', 'ㅇ', '○', '◯', 'y', 'yes', '1', 'true', '완료', '완성', '예', '끝', 'v', '√', '✓'].indexOf(s) >= 0) return true;
+    if (['x', '×', 'n', 'no', '0', 'false', '미완료', '아니오', '진행', '진행중'].indexOf(s) >= 0) return false;
+    return null;
   }
   function parseMeasure(aoa, opts) {
     opts = opts || {};
@@ -400,7 +418,9 @@
       var d = secDiff(s, e);
       if (d > 4 * 3600) out.warnings.push({ row: rowNo, msg: '한 구간이 4시간을 넘습니다(' + fmtDur(d) + ') — 시각을 확인해 주세요' });
       if (d === 0) out.warnings.push({ row: rowNo, msg: '시작과 종료가 같습니다(0초)' });
-      out.records.push({ date: date, worker: str(cell(row, 'worker')), process: proc, unit: str(cell(row, 'unit')), kind: kind, start: secToHms(s), end: secToHms(e), sec: d, memo: str(cell(row, 'memo')) });
+      var rec = { date: date, worker: str(cell(row, 'worker')), process: proc, unit: str(cell(row, 'unit')), kind: kind, start: secToHms(s), end: secToHms(e), sec: d, memo: str(cell(row, 'memo')) };
+      var dn = toDone(cell(row, 'done')); if (dn != null) rec.done = dn;
+      out.records.push(rec);
     }
     return out;
   }
@@ -773,6 +793,116 @@
     return L.join('\n');
   }
 
+  /* ── 12b. 현장 측정 → 일일 실적 자동 반영 · 공정별 진행 현황 ──────────
+     완료 대수 = 그날 그 공정에서 끝난 대(일자 + 대 번호)의 수.
+       · 스톱워치 기록: 「다음 대」·「이 대 완료」로 닫힌 대만 셉니다(done = true). 아직 하던 대(done = false)는 빼고 셉니다.
+       · 표시가 없는 기록(옛 기록·종이 측정표·엑셀): 「작업」 구간이 있는 대를 끝난 것으로 셉니다.
+     라인 완성 대수 = 마지막 공정(공정 설정 순서의 끝)의 완료 대수 — 이 값이 그날 일일 실적의 「실제 대수」 후보가 됩니다. */
+  function completions(measures, opts) {
+    opts = opts || {};
+    var g = {};
+    (measures || []).forEach(function (m) {
+      if (!inRange(m.date, opts.from, opts.to)) return;
+      var key = m.date + '|' + norm(m.process);
+      var grp = g[key] = g[key] || { date: m.date, process: m.process, units: {} };
+      var uk = m.unit ? 'u:' + m.unit : (m.kind === '작업' ? 'w:' + m.worker + '|' + m.start : null);
+      if (!uk) return; // 대 번호 없는 손실 구간은 어느 대인지 알 수 없음
+      var u = grp.units[uk] = grp.units[uk] || { work: false, flag: null };
+      if (m.kind === '작업') u.work = true;
+      if (m.done === true) u.flag = true;
+      else if (m.done === false && u.flag !== true) u.flag = false;
+    });
+    return Object.keys(g).sort().map(function (k) {
+      var grp = g[k], done = 0, open = 0;
+      Object.keys(grp.units).forEach(function (uk) {
+        var u = grp.units[uk];
+        if (u.flag === true || (u.flag === null && u.work)) done++;
+        else if (u.flag === false) open++;
+      });
+      return { date: grp.date, process: grp.process, done: done, open: open };
+    });
+  }
+  function doneOf(comps, date, process) {
+    var n = norm(process);
+    return comps.filter(function (c) { return c.date === date && norm(c.process) === n; })[0] || null;
+  }
+  /* 공정 순서 — 공정 설정 순서, 설정에 없는 측정 공정은 뒤에 */
+  function processOrder(processes, measures) {
+    var procs = sortProcesses(processes), names = procs.map(function (p) { return p.name; });
+    (measures || []).forEach(function (m) { if (!processByName(procs, m.process) && names.indexOf(m.process) < 0) names.push(m.process); });
+    return names;
+  }
+  function lineProcess(processes, measures) {
+    var procs = sortProcesses(processes);
+    if (procs.length) return procs[procs.length - 1].name;
+    var names = processOrder([], measures);
+    return names.length ? names[names.length - 1] : null;
+  }
+  /* 날짜별 라인 완성 대수(마지막 공정 완료 수) — 마지막 공정 측정이 없는 날은 lineDone = null */
+  function measuredActuals(measures, processes) {
+    var comps = completions(measures), line = lineProcess(processes, measures);
+    return measureDays(measures).map(function (d) {
+      var c = line ? doneOf(comps, d, line) : null;
+      return { date: d, line: line, lineDone: c ? c.done : null, open: c ? c.open : 0 };
+    });
+  }
+  /* 측정값을 일일 실적에 반영 — 손으로 넣은 실제 대수는 덮어쓰지 않고 conflicts 로 돌려줍니다.
+     · 그날 일일 실적이 없으면 새로 만듭니다(목표 = 설정 기본값, 인원·가용시간은 비워 기본값 표시).
+     · 실제 대수가 비었거나 이미 「측정 반영」 이면 측정값으로 채웁니다.
+     · 손 입력과 다르면 그대로 두고 차이를 알립니다(사용자가 고름). 같은 측정값에 「입력값 유지」를 골랐으면 다시 묻지 않습니다. */
+  function syncMeasuredActual(daily, measures, processes, settings) {
+    var s = settings || {}, by = {}, stat = { added: 0, updated: 0 }, conflicts = [];
+    (daily || []).forEach(function (r) { var c = cleanDaily(r); if (c) by[c.date] = c; });
+    measuredActuals(measures, processes).forEach(function (m) {
+      if (m.lineDone == null || m.lineDone <= 0) return;
+      var r = by[m.date];
+      if (!r) {
+        by[m.date] = { date: m.date, target: s.target != null ? s.target : null, actual: m.lineDone, workers: null, availHr: null, note: '', actualSrc: 'measure' };
+        stat.added++;
+      } else if (r.actual == null || r.actualSrc === 'measure') {
+        if (r.actual !== m.lineDone || r.actualSrc !== 'measure') { r.actual = m.lineDone; r.actualSrc = 'measure'; delete r.measureAck; stat.updated++; }
+      } else if (r.actual !== m.lineDone && r.measureAck !== m.lineDone) {
+        conflicts.push({ date: m.date, manual: r.actual, measured: m.lineDone, line: m.line });
+      }
+    });
+    return { records: Object.keys(by).sort().map(function (k) { return by[k]; }), stat: stat, conflicts: conflicts };
+  }
+  /* 충돌 고르기 — 'measure' = 측정값으로 바꿈, 'manual' = 입력값 유지(이 측정값은 다시 묻지 않음) */
+  function resolveMeasured(daily, date, choice, measured) {
+    return (daily || []).map(function (r) {
+      if (r.date !== date) return r;
+      var c = cleanDaily(r);
+      if (choice === 'measure') { c.actual = measured; c.actualSrc = 'measure'; delete c.measureAck; }
+      else { delete c.actualSrc; c.measureAck = measured; }
+      return c;
+    });
+  }
+  /* 공정별 진행 현황 — 그날 공정마다 완료 수 vs CAPA, 사이클타임 vs 택트타임, 지연 판정 */
+  function processProgress(db, date) {
+    var procs = sortProcesses(db.processes), names = processOrder(procs, db.measures);
+    var comps = completions(db.measures, { from: date, to: date });
+    var st = processStats(db.measures, procs, { from: date, to: date });
+    var takt = taktInfo(db.daily, { from: date, to: date, settings: db.settings }).taktMin;
+    var line = lineProcess(procs, db.measures);
+    var rows = names.map(function (name) {
+      var p = processByName(procs, name), c = doneOf(comps, date, name);
+      var sr = st.rows.filter(function (r) { return norm(r.name) === norm(name); })[0];
+      var capa = p ? p.capa : DEFAULT_CAPA, done = c ? c.done : 0, measured = !!(sr && sr.rows);
+      var ct = sr ? sr.ct : null;
+      var short = measured && done < capa, slow = ct != null && takt != null && ct > takt + 1e-9;
+      return { name: name, seq: p ? p.seq : 999, capa: capa, done: done, open: c ? c.open : 0, measured: measured, rate: capa > 0 ? done / capa : null,
+        ct: ct, takt: takt, short: short, slow: slow, delayed: short || slow, isLine: name === line };
+    });
+    var lr = rows.filter(function (r) { return r.isLine; })[0];
+    return { date: date, takt: takt, rows: rows, line: line, lineDone: lr && lr.measured ? lr.done : null,
+      delayed: rows.filter(function (r) { return r.delayed; }) };
+  }
+  /* 날짜 × 공정 표(완료/CAPA) — 최근 측정일부터 limit 일 */
+  function progressMatrix(db, limit) {
+    var days = measureDays(db.measures).reverse().slice(0, limit || 14);
+    return { names: processOrder(db.processes, db.measures), days: days.map(function (d) { return processProgress(db, d); }) };
+  }
+
   /* ── 13. 스톱워치 (현장 측정 — 누를 때마다 앞 구간을 닫고 새 구간을 엽니다) ──────
      state = null | { worker, process, unit, kind, startMs } */
   function localDate(ms) { var d = new Date(ms); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
@@ -782,7 +912,7 @@
     var sec = Math.max(0, Math.round((nowMs - state.startMs) / 1000));
     if (sec < 1) return null; // 실수로 두 번 누른 것
     return { date: localDate(state.startMs), worker: state.worker || '', process: state.process, unit: state.unit || '', kind: state.kind,
-      start: localHms(state.startMs), end: localHms(nowMs), sec: sec, memo: memo || '' };
+      start: localHms(state.startMs), end: localHms(nowMs), sec: sec, memo: memo || '', done: false };
   }
   /* 구분을 바꿈(작업 ↔ 손실 유형). ctx 가 있으면 작업자·공정·대 번호도 바꿉니다 */
   function swSwitch(state, kind, nowMs, ctx) {
@@ -792,11 +922,18 @@
     return { closed: closed, state: { worker: ctx.worker != null ? ctx.worker : base.worker, process: ctx.process != null ? ctx.process : base.process,
       unit: ctx.unit != null ? ctx.unit : base.unit, kind: kind, startMs: nowMs } };
   }
-  function swStop(state, nowMs) { return { closed: swClose(state, nowMs), state: null }; }
-  /* 다음 대 — 지금 구간을 닫고 대 번호를 하나 올려 「작업」으로 시작 */
+  /* 멈춤 — opts.done 이면 「이 대 완료」로 닫습니다(그날 마지막 대) */
+  function swStop(state, nowMs, opts) {
+    var closed = swClose(state, nowMs);
+    if (closed && opts && opts.done) closed.done = true;
+    return { closed: closed, state: null };
+  }
+  /* 다음 대 — 지금 구간을 「이 대 완료」로 닫고 대 번호를 하나 올려 「작업」으로 시작 */
   function swNextUnit(state, nowMs) {
     if (!state) return { closed: null, state: null };
-    return swSwitch(state, '작업', nowMs, { unit: nextUnit(state.unit) });
+    var r = swSwitch(state, '작업', nowMs, { unit: nextUnit(state.unit) });
+    if (r.closed) r.closed.done = true;
+    return r;
   }
   function nextUnit(u) {
     u = str(u);
@@ -859,6 +996,8 @@
     simulate: simulate, suggestAllocation: suggestAllocation, periodFacts: periodFacts, comparePeriods: comparePeriods, compareToAoa: compareToAoa, costOf: costOf,
     sopRows: sopRows, assignAliases: assignAliases, maskText: maskText, unmaskText: unmaskText, findLeaks: findLeaks,
     buildAnalysisPrompt: buildAnalysisPrompt, buildSopPrompt: buildSopPrompt,
+    DEFAULT_CAPA: DEFAULT_CAPA, toDone: toDone, completions: completions, processOrder: processOrder, lineProcess: lineProcess, measuredActuals: measuredActuals,
+    syncMeasuredActual: syncMeasuredActual, resolveMeasured: resolveMeasured, processProgress: processProgress, progressMatrix: progressMatrix,
     swSwitch: swSwitch, swStop: swStop, swNextUnit: swNextUnit, nextUnit: nextUnit, localDate: localDate, localHms: localHms,
     defaultSettings: defaultSettings, cleanSettings: cleanSettings, emptyDb: emptyDb, restoreDb: restoreDb
   };
