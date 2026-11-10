@@ -109,8 +109,50 @@ function check(ok, msg) { console.log((ok ? '  ok  ' : '  FAIL ') + msg); if (!o
     await page.getByRole('button', { name: '완료하고 멈춤' }).click();
     const td = await page.evaluate(() => { const d = JSON.parse(localStorage.getItem('data10-08.db')); const t = new Date(); const iso = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); return d.daily.filter((r) => r.date === iso)[0] || null; });
     check(td && td.actual === 2 && td.actualSrc === 'measure', '스톱워치 — 마지막 공정 2대 완료가 오늘 일일 실적에 자동 기록 (' + JSON.stringify(td) + ')');
+    // 측정 항목 편집 · 일시정지 (2026-11-10 v2.1 요청)
+    const DB = () => page.evaluate(() => JSON.parse(localStorage.getItem('data10-08.db')));
+    await page.goto(url + '#/home');
+    check(/비작업 시간/.test(await page.locator('.main').innerText()), '대시보드 — 비작업 시간(세팅 · 휴식 · 일시정지) 카드');
+    await page.goto(url + '#/process');
+    const kindInputs = page.locator('.kind-row .kr-name input');
+    check((await kindInputs.count()) === 8, '공정 설정 — 측정 항목 8개(작업 · 세팅 · 손실 5 · 휴식)');
+    await kindInputs.nth(4).fill('설비 대기');                                   // 「대기」 이름 바꾸기
+    await page.getByRole('button', { name: '항목 더하기' }).click();
+    await page.locator('.kind-row .kr-name input').last().fill('설비 고장');
+    await page.locator('.kind-row').nth(5).locator('input[type=checkbox]').check();   // 「재작업」 숨기기
+    await page.getByRole('button', { name: '측정 항목 저장' }).click();
+    const kd = await DB();
+    check(kd.kinds.length === 9 && kd.kinds[4].name === '설비 대기' && kd.kinds[4].id === '대기' && kd.kinds[5].hidden === true && kd.kinds[8].name === '설비 고장',
+      '측정 항목 저장 — 이름 · 더하기 · 숨기기, id 는 그대로');
+    check(kd.measures.some((m) => m.kind === '대기'), '측정 기록은 id 로 남음(이름을 바꿔도 기록 그대로)');
+    await page.goto(url + '#/loss');
+    await page.getByRole('button', { name: '개선 전' }).click();
+    check((await page.locator('.tile').nth(2).innerText()).includes('설비 대기'), '손실 분석 — 바꾼 이름(설비 대기)이 1위로 보임 · 계산 그대로');
+    check(/비작업 시간/.test(await page.locator('.main').innerText()), '손실 분석 — 비작업 시간 카드');
+    await page.goto(url + '#/measure');
+    const swText = await page.locator('.sw-grid').innerText();
+    check(/설비 대기/.test(swText) && /설비 고장/.test(swText) && !/재작업/.test(swText) && /세팅/.test(swText) && /휴식/.test(swText), '스톱워치 — 새 항목 목록(숨긴 재작업은 빠짐)');
+    check(/설비 대기/.test(await page.locator('table.list').last().innerText()), '측정 기록 표 — 지난 기록이 새 이름으로 보임');
+    const n0 = (await DB()).measures.length;
+    await page.getByRole('button', { name: '작업 시작' }).click(); await page.waitForTimeout(1200);
+    await page.getByRole('button', { name: '일시정지' }).click(); await page.waitForTimeout(300);
+    await page.reload(); await page.waitForTimeout(300);
+    check((await page.locator('.sw-kind').innerText()).includes('일시정지 중'), '일시정지 — 새로 고쳐도 일시정지 상태가 이어짐');
+    const t1 = await page.locator('#swTime').innerText(); await page.waitForTimeout(1300); const t2 = await page.locator('#swTime').innerText();
+    check(t1 === t2 && /일시정지 \d/.test(await page.locator('#swPause').innerText()), '일시정지 — 작업 시간은 멈추고(' + t1 + ' = ' + t2 + ') 일시정지 시간이 흐름');
+    await page.getByRole('button', { name: /다시 시작/ }).click(); await page.waitForTimeout(1200);
+    check((await page.locator('.sw-kind').innerText()).includes('작업 중'), '다시 시작 — 멈췄던 작업으로 이어짐');
+    await page.getByRole('button', { name: '멈춤(미완료)' }).click();
+    const pd = await DB();
+    const added = pd.measures.slice().filter((m) => !kd.measures.some((x) => x.date === m.date && x.worker === m.worker && x.start === m.start && x.process === m.process && x.unit === m.unit));
+    check(pd.measures.length === n0 + 3 && added.map((m) => m.kind).sort().join(',') === '일시정지,작업,작업', '일시정지 — 작업 · 일시정지 · 작업 3구간 기록 (' + added.map((m) => m.kind).join(',') + ')');
+    await page.goto(url + '#/process');
+    await page.locator('.check-line input[type=checkbox]').check();
+    await page.getByRole('button', { name: '측정 항목 저장' }).click();
+    await page.goto(url + '#/analysis');
+    check((await DB()).settings.ctSetup === true && /세팅\(준비\)/.test(await page.locator('.main').innerText()), '설정 — 사이클타임에 세팅 넣기 · 화면 안내에 계산 정의');
     // 좁은 화면: 메뉴 단추로 왼쪽 메뉴 열기
-    for (const id of ['home', 'measure', 'analysis', 'sop']) { await page.goto(url + '#/' + id); await page.waitForTimeout(150); await page.screenshot({ path: path.join(process.env.SHOTS || require('os').tmpdir(), 'data10-08_' + width + '_' + id + '.png'), fullPage: false }); }
+    for (const id of ['home', 'measure', 'analysis', 'loss', 'process']) { await page.goto(url + '#/' + id); await page.waitForTimeout(150); await page.screenshot({ path: path.join(process.env.SHOTS || require('os').tmpdir(), 'data10-08_' + width + '_' + id + '.png'), fullPage: false }); }
     if (width < 1024) {
       await page.locator('#menuBtn').click();
       check(await page.locator('#sidebar').isVisible(), '좁은 화면 — 메뉴 단추로 왼쪽 메뉴 열림');
