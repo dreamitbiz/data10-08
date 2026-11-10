@@ -101,6 +101,33 @@ function check(ok, msg) { console.log((ok ? '  ok  ' : '  FAIL ') + msg); if (!o
     await page.getByRole('button', { name: '측정값 쓰기' }).first().click();
     const picked = await page.evaluate(() => JSON.parse(localStorage.getItem('data10-08.db')).daily.filter((r) => r.actualSrc === 'measure' || r.measureAck != null).length);
     check(picked === 2 && (await page.getByRole('button', { name: '측정값 쓰기' }).count()) === 3, '일일 실적 — 측정값 쓰기 · 입력값 유지 (' + picked + ')');
+    // 일일 실적 입력란 정리 (2026-11-10 v2.3 요청) — 입력란 없음, 날짜 더하기 → 고치기
+    const DD = () => page.evaluate(() => JSON.parse(localStorage.getItem('data10-08.db')).daily);
+    const dtext = await page.locator('.main').innerText();
+    check(!/현장 실적 입력/.test(dtext) && !(await page.locator('#dailyEdit').count()) && !(await page.locator('.main form').count()), '일일 실적 — 새 실적 입력란 없음(고치기 양식은 닫혀 있음)');
+    check(await page.getByRole('button', { name: '엑셀로 내려받기' }).isVisible() && (await page.getByRole('button', { name: '고치기' }).count()) >= 32 && (await page.getByRole('button', { name: '지우기' }).count()) >= 32 && (await page.locator('input[type=file]').count()) >= 1, '일일 실적 — 고치기 · 지우기 · 엑셀 가져오기 · 내려받기는 그대로');
+    const nDays = (await DD()).length;
+    await page.locator('.daily-add input[type=date]').fill('2026-12-24');
+    await page.getByRole('button', { name: '날짜 더하기' }).click(); await page.waitForTimeout(150);
+    const added1 = (await DD()).find((r) => r.date === '2026-12-24');
+    check(await page.locator('#dailyEdit').isVisible() && /2026-12-24 실적 고치기/.test(await page.locator('#dailyEdit h2').innerText()) && added1 && added1.actual == null, '날짜 더하기 — 그날 줄이 생기고 바로 고치기 화면이 열림');
+    await page.screenshot({ path: path.join(process.env.SHOTS || require('os').tmpdir(), 'data10-08_' + width + '_daily-add.png'), fullPage: false });
+    await page.getByRole('button', { name: '고치기 취소' }).click();
+    check((await DD()).length === nDays && !(await page.locator('#dailyEdit').count()), '날짜 더하기 → 저장하지 않고 닫으면 빈 줄을 지움');
+    await page.locator('.daily-add input[type=date]').fill('2026-12-24');
+    await page.getByRole('button', { name: '날짜 더하기' }).click(); await page.waitForTimeout(150);
+    await page.locator('#dailyEdit input[type=number]').nth(1).fill('7');   // 실제 생산 대수
+    await page.locator('#dailyEdit').getByRole('button', { name: '저장' }).click(); await page.waitForTimeout(150);
+    const saved = (await DD()).find((r) => r.date === '2026-12-24');
+    check(saved && saved.actual === 7 && (await DD()).length === nDays + 1 && !(await page.locator('#dailyEdit').count()), '날짜 더하기 → 고치기에서 저장 (' + JSON.stringify(saved) + ')');
+    await page.locator('.daily-add input[type=date]').fill('2026-12-24');
+    await page.getByRole('button', { name: '날짜 더하기' }).click(); await page.waitForTimeout(150);
+    check((await DD()).length === nDays + 1 && await page.locator('#dailyEdit').isVisible(), '이미 있는 날짜 — 새 줄 없이 그 줄의 고치기를 엶');
+    await page.getByRole('button', { name: '고치기 취소' }).click();
+    check((await DD()).find((r) => r.date === '2026-12-24').actual === 7, '있는 날을 열고 닫아도 지우지 않음');
+    await page.getByRole('button', { name: '고치기' }).first().click(); await page.waitForTimeout(150);
+    check(await page.locator('#dailyEdit').isVisible(), '표의 「고치기」 — 고치기 화면이 열림');
+    await page.getByRole('button', { name: '고치기 취소' }).click();
     await page.goto(url + '#/measure');
     const procSel = page.locator('.main select').first(); // 스톱워치 카드의 공정 고르기
     await procSel.selectOption(await procSel.locator('option').last().getAttribute('value')); // 라인 끝 공정
@@ -152,7 +179,7 @@ function check(ok, msg) { console.log((ok ? '  ok  ' : '  FAIL ') + msg); if (!o
     await page.goto(url + '#/analysis');
     check((await DB()).settings.ctSetup === true && /세팅\(준비\)/.test(await page.locator('.main').innerText()), '설정 — 사이클타임에 세팅 넣기 · 화면 안내에 계산 정의');
     // 좁은 화면: 메뉴 단추로 왼쪽 메뉴 열기
-    for (const id of ['home', 'measure', 'analysis', 'loss', 'process']) { await page.goto(url + '#/' + id); await page.waitForTimeout(150); await page.screenshot({ path: path.join(process.env.SHOTS || require('os').tmpdir(), 'data10-08_' + width + '_' + id + '.png'), fullPage: false }); }
+    for (const id of ['home', 'daily', 'measure', 'analysis', 'loss', 'process']) { await page.goto(url + '#/' + id); await page.waitForTimeout(150); await page.screenshot({ path: path.join(process.env.SHOTS || require('os').tmpdir(), 'data10-08_' + width + '_' + id + '.png'), fullPage: false }); }
     if (width < 1024) {
       await page.locator('#menuBtn').click();
       check(await page.locator('#sidebar').isVisible(), '좁은 화면 — 메뉴 단추로 왼쪽 메뉴 열림');
