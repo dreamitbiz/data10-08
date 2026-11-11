@@ -210,24 +210,35 @@ window.AUTH_CONFIG = {
     },
     "landing": {
       "colors": {
-        "navy": "#1b2838",
-        "navy2": "#121b26",
-        "brand": "#b84a12",
-        "brandDark": "#963b0d",
-        "accent": "#ffb27a"
+        "navy": "#0d2a5c",
+        "navy2": "#081d42",
+        "brand": "#1a4fa0",
+        "brandDark": "#123a78",
+        "accent": "#ff9a8f"
       },
       "slides": [
         {
-          "image": "images/slide-1.jpg"
+          "image": "images/slide-1.jpg",
+          "tone": "light",
+          "caption": "건화 본사"
         },
         {
-          "image": "images/slide-2.jpg"
+          "image": "images/slide-2.jpg",
+          "tone": "light"
         },
         {
-          "image": "images/slide-3.jpg"
+          "image": "images/slide-3.jpg",
+          "tone": "light",
+          "caption": "용접 현장"
         }
       ],
-      "heroMode": "slide"
+      "heroMode": "slide",
+      "company": {
+        "name": "건화",
+        "en": "KUNHWA",
+        "logo": "images/logo.png",
+        "logoH": 40
+      }
     }
   }
 };
