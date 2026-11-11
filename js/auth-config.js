@@ -215,7 +215,8 @@ window.AUTH_CONFIG = {
         "brand": "#b84a12",
         "brandDark": "#963b0d",
         "accent": "#ffb27a"
-      }
+      },
+      "heroMode": "design"
     }
   }
 };
